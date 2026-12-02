@@ -5,9 +5,10 @@ using BellaCli.Services;
 namespace BellaBaxter.Cli.Tests.Services;
 
 /// <summary>
-/// #1610 — what a browser login asks Keycloak for. The CLI no longer requests <c>offline_access</c>: an offline token outlives the
-/// session limits the server declares for <c>bella-cli</c> (12 h idle, 24 h max), which is what made a copied <c>~/.bella</c> usable
-/// for good. The server still OFFERS the scope (older CLIs keep logging in), so this request is the client's half of the rule.
+/// What a browser login asks Keycloak for. A <c>bella login</c> lasts up to 30 days (7 without use; Security, 2026-12-02), which only
+/// an OFFLINE session can do: an ordinary client session is capped by the realm's SSO session (24 h idle, 7 d max) and Keycloak
+/// refuses a client limit above it. So the CLI asks for <c>offline_access</c> (#1610 had removed it when the limit was a day), and the
+/// server bounds that offline session through the <c>bella-cli</c> client's own offline limits.
 /// </summary>
 public class LoginScopeTests
 {
@@ -20,25 +21,33 @@ public class LoginScopeTests
     }
 
     [Fact]
-    public void A_browser_login_does_not_request_offline_access()
+    public void A_browser_login_requests_offline_access_so_the_session_can_last_the_declared_30_days()
     {
-        Assert.DoesNotContain("offline_access", RequestedScopes());
+        Assert.Contains("offline_access", RequestedScopes());
     }
 
     [Fact]
     public void A_browser_login_still_requests_the_identity_scopes_it_reads()
     {
         // The CLI reads tenant_* and the profile from the token it gets back.
-        Assert.Equal(["openid", "profile", "email"], RequestedScopes());
+        Assert.Equal(["openid", "profile", "email", "offline_access"], RequestedScopes());
     }
 
     [Fact]
     public void The_login_scope_has_one_definition()
     {
-        // BuildAuthorizationUrl is the only place a login scope is built; a second literal is how offline_access comes back.
+        // BuildAuthorizationUrl is the only place a login scope is built; a second literal is how the two drift apart.
         var source = File.ReadAllText(Path.Combine(CliSourceRoot(), "Services", "AuthService.cs"));
-        Assert.DoesNotContain("offline_access\"", source.Replace("`offline_access`", string.Empty), StringComparison.Ordinal);
+        Assert.Equal(1, CountOf(source, "\"openid profile email offline_access\""));
         Assert.Contains("q[\"scope\"] = LoginScope;", source, StringComparison.Ordinal);
+    }
+
+    private static int CountOf(string text, string needle)
+    {
+        var count = 0;
+        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+            count++;
+        return count;
     }
 
     private static string CliSourceRoot()

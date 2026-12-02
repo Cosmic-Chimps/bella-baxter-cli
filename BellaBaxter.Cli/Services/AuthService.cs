@@ -171,10 +171,46 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
 
     // ── Logout ───────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Signs out locally: removes the stored login and API key. Never touches the network (see <see cref="RevokeSessionAsync"/>).
+    /// </summary>
     public void Logout()
     {
         credentials.ClearTokens();
         credentials.ClearApiKey();
+    }
+
+    /// <summary>
+    /// Ends the stored login's session ON THE SERVER: the refresh token is sent to the sign-in server's revocation endpoint (RFC 7009),
+    /// which removes the offline session it belongs to, so a copied <c>~/.bella</c> stops working at once instead of living out its
+    /// 7 idle / 30 total days. The token goes only to the server the login was obtained from
+    /// (<see cref="ConfigService.ApiUrlForStoredCredential"/>), like a refresh. Best effort by design: returns false when there was
+    /// nothing to revoke or the server could not be reached or refused, so the caller can say so, and still removes the local login.
+    /// Nothing about the token, the endpoint's body or the exception is kept or shown.
+    /// </summary>
+    public virtual async Task<bool> RevokeSessionAsync(CancellationToken ct = default)
+    {
+        var existing = credentials.LoadTokens();
+        if (existing is null || string.IsNullOrEmpty(existing.RefreshToken))
+            return false;
+
+        try
+        {
+            var apiUrl = config.ApiUrlForStoredCredential(existing.Origin);
+            var authConfig = await DiscoverConfigAsync(apiUrl, ct);
+            using var body = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = authConfig.CliClientId,
+                ["token"] = existing.RefreshToken,
+                ["token_type_hint"] = "refresh_token",
+            });
+            using var response = await http.PostAsync(authConfig.GetRevocationEndpoint(), body, ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or JsonException)
+        {
+            return false;
+        }
     }
 
     // ── Token validation ─────────────────────────────────────────────────────
@@ -196,14 +232,15 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// #1610 — what a browser login asks for. Deliberately NO <c>offline_access</c>: an offline token is the one session the server's
-    /// limits for <c>bella-cli</c> (12 h idle, 24 h max) bound only through their offline twins, and the CLI has no use for it. A
-    /// normal refresh token (bound to the SSO session) is all it needs; <see cref="RefreshCoordinator"/> and
-    /// <see cref="ExchangeRefreshTokenAsync"/> never relied on an offline one. The server still OFFERS the scope, because Keycloak
-    /// refuses (invalid_scope) a request naming a scope the client lacks: an older CLI that still asks keeps logging in, and its
-    /// offline token is capped by the same limits.
+    /// What a browser login asks for: the identity scopes and <c>offline_access</c>. The server bounds the <c>bella-cli</c> client's
+    /// OFFLINE session to 7 days idle and 30 days in total (Security, 2026-12-02), and only an offline session can run that long:
+    /// an ordinary client session is capped by the realm's SSO session (24 h idle, 7 d max), which a client cannot exceed. #1610 had
+    /// taken the scope out when the limit was a day; the longer limit needs it back. The refresh token is rotated on every use with
+    /// no reuse grace (<see cref="RefreshCoordinator"/> serialises it), a spent token presented again ends the session, and
+    /// <see cref="RevokeSessionAsync"/> (<c>bella logout</c>) revokes the offline session on the server, not only the local file.
+    /// Scripts and CI never log in: they use an API key or workload identity.
     /// </summary>
-    internal const string LoginScope = "openid profile email";
+    internal const string LoginScope = "openid profile email offline_access";
 
     internal static string BuildAuthorizationUrl(AuthConfig authConfig, string codeChallenge, string callbackUrl)
     {

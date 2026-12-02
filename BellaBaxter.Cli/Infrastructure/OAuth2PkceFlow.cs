@@ -243,4 +243,8 @@ public static class AuthConfigExtensions
 
     public static string GetTokenEndpoint(this AuthConfig config) =>
         $"{config.KeycloakUrl}/realms/{config.Realm}/protocol/openid-connect/token";
+
+    /// <summary>RFC 7009 token revocation: given an offline refresh token, Keycloak removes the offline session.</summary>
+    public static string GetRevocationEndpoint(this AuthConfig config) =>
+        $"{config.KeycloakUrl}/realms/{config.Realm}/protocol/openid-connect/revoke";
 }

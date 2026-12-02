@@ -92,6 +92,47 @@ public class PrivateFilesTests
         }
     }
 
+    // tokens.json is what a 30-day login lives in: it is written with WritePrivateAtomic (CredentialStore.SaveTokens), so THAT
+    // method must leave it 0600 whether the file is new or replaces a wide one an older CLI left behind.
+    [Fact]
+    public void The_atomic_write_tokens_json_uses_is_owner_only_new_or_replacing_a_wide_file()
+    {
+        Assert.SkipUnless(OnUnix, "Unix permission bits do not describe the Windows ACL model.");
+
+        var dir = TempDir();
+        try
+        {
+            PrivateFiles.EnsurePrivateDirectory(dir);
+            var file = Path.Combine(dir, "tokens.json");
+
+            PrivateFiles.WritePrivateAtomic(file, "one");
+            Assert.Equal(PrivateFiles.FilePermissions, File.GetUnixFileMode(file));
+
+            File.SetUnixFileMode(file, PrivateFiles.FilePermissions | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            PrivateFiles.WritePrivateAtomic(file, "two");
+
+            Assert.Equal(PrivateFiles.FilePermissions, File.GetUnixFileMode(file));
+            Assert.Equal("two", File.ReadAllText(file));
+            Assert.Equal([file], Directory.GetFiles(dir)); // no temp file left behind
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
+    }
+
+    [Fact]
+    public void SaveTokens_writes_through_the_atomic_private_write_and_nothing_else()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BellaBaxter.Cli", "Services", "CredentialStore.cs")))
+            dir = dir.Parent;
+        var source = File.ReadAllText(Path.Combine(dir!.FullName, "BellaBaxter.Cli", "Services", "CredentialStore.cs"));
+
+        Assert.Contains("PrivateFiles.WritePrivateAtomic(TokensFile, encrypted);", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("File.WriteAllText(TokensFile", source, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Overwriting_a_wide_file_tightens_it_first()
     {

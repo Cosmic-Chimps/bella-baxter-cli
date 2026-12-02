@@ -13,6 +13,7 @@
     <ToolCommandName>bella</ToolCommandName>
     <PackageId>BellaBaxter.Cli</PackageId>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageIcon>icon.png</PackageIcon>
 
     <!-- Single-file self-contained publish — only active during dotnet publish -r <RID> -->
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
@@ -62,6 +63,12 @@
          the installers embed — rather than a fifth hand-copied block. scripts/ sits beside the project both in
          the monorepo (apps/cli-dotnet/scripts) and in the public bella-baxter-cli repository (its root). -->
     <EmbeddedResource Include="../scripts/bella-signing-key.asc" LogicalName="bella-signing-key.asc" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The NuGet package icon. It sits at the root of apps/cli-dotnet, so it is inside the subtree that is mirrored to
+         the public bella-baxter-cli repository, where nothing outside this folder exists. -->
+    <None Include="../icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>

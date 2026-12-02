@@ -33,7 +33,7 @@ public enum SessionEndKind
 public sealed class SessionExpiredException : InvalidOperationException
 {
     /// <summary>What a person is told when their session ran out. The same words on every path, stderr, exit 1.</summary>
-    public const string Sentence = "Your session expired. Run `bella login`.";
+    public const string Sentence = "Your session expired (a `bella login` lasts up to 30 days, or 7 days without use). Run `bella login`. For scripts and CI, use an API key instead.";
 
     private SessionExpiredException(string message, SessionEndKind kind, int? status, string? host, Exception? inner)
         : base(message, inner)

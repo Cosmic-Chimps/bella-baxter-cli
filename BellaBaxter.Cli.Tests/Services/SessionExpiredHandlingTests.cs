@@ -7,7 +7,7 @@ using Spectre.Console;
 namespace BellaBaxter.Cli.Tests.Services;
 
 /// <summary>
-/// #1610 — the pieces behind "Your session expired. Run `bella login`.": the refresh the server REFUSES becomes
+/// #1610 — the pieces behind "Your session expired (a `bella login` lasts up to 30 days, or 7 days without use). Run `bella login`...": the refresh the server REFUSES becomes
 /// <see cref="SessionExpiredException"/> (and an outage does not), both output writers reduce any line carrying it to the
 /// sentence, and the exception handler prints it for a command that does not catch. <c>SessionExpiredExitContractTests</c>
 /// runs the real <c>bella</c> for the whole path.
@@ -15,7 +15,8 @@ namespace BellaBaxter.Cli.Tests.Services;
 [Collection(ApiUrlEnvironmentCollection.Name)]
 public class SessionExpiredHandlingTests : IDisposable
 {
-    private const string Sentence = "Your session expired. Run `bella login`.";
+    private const string Sentence =
+        "Your session expired (a `bella login` lasts up to 30 days, or 7 days without use). Run `bella login`. For scripts and CI, use an API key instead.";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 

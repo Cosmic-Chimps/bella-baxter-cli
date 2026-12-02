@@ -75,6 +75,8 @@ public class ServerProbeTests
         // the dedicated type must not route around them.
         var ex = SessionExpiredException.Refused();
         Assert.IsAssignableFrom<InvalidOperationException>(ex);
-        Assert.Equal("Your session expired. Run `bella login`.", ex.Message);
+        Assert.Equal(
+            "Your session expired (a `bella login` lasts up to 30 days, or 7 days without use). Run `bella login`. For scripts and CI, use an API key instead.",
+            ex.Message);
     }
 }

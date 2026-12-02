@@ -12,9 +12,9 @@ public class LogoutSettings : CommandSettings
 }
 
 public class LogoutCommand(AuthService auth, CredentialStore credentials, DekLeaseCache dekCache, IOutputWriter output)
-    : Command<LogoutSettings>
+    : AsyncCommand<LogoutSettings>
 {
-    public override int Execute(CommandContext context, LogoutSettings settings, CancellationToken ct)
+    public override async Task<int> ExecuteAsync(CommandContext context, LogoutSettings settings, CancellationToken ct)
     {
         if (!credentials.IsAuthenticated())
         {
@@ -32,9 +32,14 @@ public class LogoutCommand(AuthService auth, CredentialStore credentials, DekLea
             }
         }
 
+        // End the session on the server first (the refresh token is still on disk), then remove the local login whatever the answer.
+        var hadLogin = credentials.LoadTokens() is not null;
+        var revoked = await auth.RevokeSessionAsync(ct);
         auth.Logout();
         dekCache.Clear(); // evict all cached DEK leases on logout
         output.WriteSuccess("Logged out successfully.");
+        if (hadLogin && !revoked)
+            output.WriteWarning("Could not reach the sign-in server to end this session there; it ends by itself after 7 days without use, or 30 days at most.");
         return 0;
     }
 }
