@@ -234,17 +234,41 @@ public static class OAuth2PkceFlow
         Convert.ToBase64String(input).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }
 
-public record AuthConfig(string KeycloakUrl, string Realm, string CliClientId);
+/// <summary>
+/// What <c>GET /api/v1/auth/config</c> says about the sign-in server. <see cref="Issuer"/> is the server's <c>issuer</c> field, null from an
+/// older server that does not send it (then it counts as <see cref="RealmUrl"/>).
+/// </summary>
+public record AuthConfig(string KeycloakUrl, string Realm, string CliClientId, string? Issuer = null)
+{
+    /// <summary>
+    /// The config as a server answer says it. <see cref="KeycloakUrl"/> loses ONE trailing slash (nothing else: no case folding, no path
+    /// change) so the base the CLI compares against a token's <c>iss</c> and the base it sends to are the same string.
+    /// </summary>
+    /// <remarks>
+    /// A server older than #2265 built <c>issuer</c> from its configured address unchanged, so one configured with a trailing slash
+    /// publishes <c>https://host//realms/r</c> while its tokens carry <c>https://host/realms/r</c> (ServiceAuth trims the slash). That
+    /// issuer, and only that exact form, is the same realm and is read as <see cref="RealmUrl"/>; any other issuer stays as sent.
+    /// </remarks>
+    public static AuthConfig FromServer(string keycloakUrl, string realm, string cliClientId, string? issuer)
+    {
+        var trimmed = keycloakUrl.EndsWith('/') ? keycloakUrl[..^1] : keycloakUrl;
+        var config = new AuthConfig(trimmed, realm, cliClientId, issuer);
+        return trimmed != keycloakUrl && issuer == $"{keycloakUrl}/realms/{realm}" ? config with { Issuer = config.RealmUrl } : config;
+    }
+
+    /// <summary><c>{KeycloakUrl}/realms/{Realm}</c>: the issuer a login at this server carries and the base every endpoint hangs from.</summary>
+    public string RealmUrl => $"{KeycloakUrl}/realms/{Realm}";
+}
 
 public static class AuthConfigExtensions
 {
     public static string GetAuthorizationEndpoint(this AuthConfig config) =>
-        $"{config.KeycloakUrl}/realms/{config.Realm}/protocol/openid-connect/auth";
+        $"{config.RealmUrl}/protocol/openid-connect/auth";
 
     public static string GetTokenEndpoint(this AuthConfig config) =>
-        $"{config.KeycloakUrl}/realms/{config.Realm}/protocol/openid-connect/token";
+        $"{config.RealmUrl}/protocol/openid-connect/token";
 
     /// <summary>RFC 7009 token revocation: given an offline refresh token, Keycloak removes the offline session.</summary>
     public static string GetRevocationEndpoint(this AuthConfig config) =>
-        $"{config.KeycloakUrl}/realms/{config.Realm}/protocol/openid-connect/revoke";
+        $"{config.RealmUrl}/protocol/openid-connect/revoke";
 }

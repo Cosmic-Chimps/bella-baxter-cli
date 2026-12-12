@@ -36,7 +36,7 @@ public static class StoredLoginSeed
             .CreateProtector("bella-cli.credentials.v1");
 
         var tokens = new StoredTokens(
-            AccessToken: "access-token-for-the-contract-test",
+            AccessToken: AccessTokens.WithIssuer($"{serverUrl}/realms/bella-baxter"), // what the real server's token names: the issuer check reads it
             RefreshToken: "refresh-token-for-the-contract-test",
             ExpiresAt: expiresAt,
             Origin: ConfigService.OriginOf(serverUrl));

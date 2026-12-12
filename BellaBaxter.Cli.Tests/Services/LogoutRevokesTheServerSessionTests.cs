@@ -1,4 +1,5 @@
 using System.Net;
+using BellaBaxter.Cli.Tests.Helpers;
 using BellaCli.Services;
 
 namespace BellaBaxter.Cli.Tests.Services;
@@ -65,10 +66,11 @@ public class LogoutRevokesTheServerSessionTests : IDisposable
     }
 
     private static StoredTokens Stored() =>
-        new("access", RefreshToken, DateTimeOffset.UtcNow.AddMinutes(10), Origin: "https://api.example.test");
+        new(AccessTokens.WithIssuer(AccessTokens.BellaRealmIssuer), RefreshToken, DateTimeOffset.UtcNow.AddMinutes(10), Origin: "https://api.example.test");
 
-    private static AuthService Auth(StoredTokens? tokens, Keycloak keycloak) =>
-        new(new ConfigService(new BellaConfig("https://api.example.test")), new Login(tokens), new HttpClient(keycloak));
+    private AuthService Auth(StoredTokens? tokens, Keycloak keycloak) =>
+        new(new ConfigService(new BellaConfig("https://api.example.test")), new Login(tokens), new HttpClient(keycloak),
+            new AuthConfigCache(_dir, TimeProvider.System));
 
     [Fact]
     public async Task The_refresh_token_is_sent_to_the_revocation_endpoint_of_the_login_server_and_only_there()

@@ -100,7 +100,7 @@ public class DekLeaseCache
     }
 
     /// <summary>Removes all cached DEK leases (e.g. on logout or key rotation).</summary>
-    public void Clear()
+    public virtual void Clear()
     {
         if (!Directory.Exists(CacheDir)) return;
         foreach (var f in Directory.GetFiles(CacheDir, "*.dat"))

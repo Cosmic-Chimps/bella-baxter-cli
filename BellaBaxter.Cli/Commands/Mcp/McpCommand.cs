@@ -27,7 +27,7 @@ public class McpSettings : CommandSettings
 /// Bella Baxter /mcp endpoint (StreamableHttp, HMAC-signed API key).
 ///
 /// The stdio proxy is a long-running M2M process — it requires an API key (bax-...) rather
-/// than a console JWT, which expires in minutes. (Since spec 035 claude.ai / Claude Desktop have a
+/// than a console JWT, which expires in minutes. (Since spec 119 claude.ai / Claude Desktop have a
 /// second path that needs neither this proxy nor a key: the custom-connector SIGN-IN through Keycloak,
 /// with offline refresh — see RenderConnectorBlock. This command is unchanged by it.)
 ///
@@ -467,7 +467,7 @@ public class McpCommand(ConfigService config, CredentialStore credentials)
     // ── Config snippets ───────────────────────────────────────────────────────
 
     /// <summary>
-    /// spec 035 — the connector sign-in path: no proxy, no API key. claude.ai / Claude Desktop discover the
+    /// spec 119 — the connector sign-in path: no proxy, no API key. claude.ai / Claude Desktop discover the
     /// authorization server from the address; the only thing typed by hand is the client id (the
     /// declaration's value — `McpConnectorClientDeclarationSingleCopyTests` allow-lists this file).
     /// The connection is managed under Profile → Connected AI clients.
@@ -556,7 +556,7 @@ public class McpCommand(ConfigService config, CredentialStore credentials)
         Console.WriteLine("File: .vscode/mcp.json  (workspace)  or  User settings.json\n");
         Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(vscodeConfig, PrettyJson));
 
-        // ── claude.ai / Claude Desktop custom connector (spec 035) ────────────
+        // ── claude.ai / Claude Desktop custom connector (spec 119) ────────────
         Console.Write(RenderConnectorBlock(apiBase));
 
         // ── Available tools ───────────────────────────────────────────────────

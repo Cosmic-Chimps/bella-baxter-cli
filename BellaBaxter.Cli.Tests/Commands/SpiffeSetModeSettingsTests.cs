@@ -126,7 +126,7 @@ public class SpiffeSetModeSettingsTests
         Assert.False(new SpiffeSetModeSettings { Strict = true }.AcknowledgeStrictRefusals);
     }
 
-    // ===== spec 030 — the issuer address is refused before the request leaves (US3) =====
+    // ===== spec 118 — the issuer address is refused before the request leaves (US3) =====
 
     [Theory]
     [InlineData("http://oidc.example.com")]

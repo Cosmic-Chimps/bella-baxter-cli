@@ -202,7 +202,7 @@ public class SpiffeSetModeSettings : CommandSettings
                 "Pass either --aws-account or --clear-aws-accounts, not both.");
         }
 
-        // Spec 030 — same reasoning as the account ids below: caught here so the operator sees the bad
+        // Spec 118 — same reasoning as the account ids below: caught here so the operator sees the bad
         // value beside the flag they typed, and the server refuses it too. The address is a TRUST
         // ANCHOR (Bella fetches the cluster's token signing keys from it) and an unencrypted one can
         // never be fetched, so accepting it would only defer the refusal to a workload's attestation.

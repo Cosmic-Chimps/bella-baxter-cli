@@ -7,25 +7,136 @@ namespace BellaCli.Services;
 
 using BellaCli.Infrastructure;
 
-public class AuthService(ConfigService config, CredentialStore credentials, HttpClient http)
+public class AuthService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
     };
 
+    /// <summary>Most requests one call sends when the server answers 429 with a <c>Retry-After</c> (#2265).</summary>
+    internal const int MaxAttempts = 3;
+
+    /// <summary>
+    /// The most one PUBLIC call (a refresh, a login, a revocation) sleeps in total waiting for a <c>Retry-After</c>, across every request
+    /// it sends: a refresh holds <c>tokens.lock</c>, which every other <c>bella</c> process waits on. A wait is taken only when what the
+    /// server asked for fits in what is left of this; otherwise nothing is slept and the throttle is reported.
+    /// </summary>
+    internal static readonly TimeSpan RetryBudget = TimeSpan.FromSeconds(30);
+
+    /// <summary>What is left of <see cref="RetryBudget"/> for one public call; every request that call sends draws on the same one.</summary>
+    private sealed class WaitAllowance
+    {
+        public TimeSpan Left { get; set; } = RetryBudget;
+    }
+
+    private readonly ConfigService config;
+    private readonly CredentialStore credentials;
+    private readonly HttpClient http;
+    private readonly AuthConfigCache configCache;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
+
+    /// <param name="configCache">Defaults to <c>auth-config.json</c> in the credential directory.</param>
+    /// <param name="delay">The sleep between throttled attempts; tests record the waits instead of taking them.</param>
+    public AuthService(
+        ConfigService config,
+        CredentialStore credentials,
+        HttpClient http,
+        AuthConfigCache? configCache = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        this.config = config;
+        this.credentials = credentials;
+        this.http = http;
+        this.configCache = configCache ?? new AuthConfigCache(CredentialStore.StateDirectory, TimeProvider.System);
+        this.delay = delay ?? Task.Delay;
+    }
+
     // ── Discover auth config ─────────────────────────────────────────────────
 
-    public Task<AuthConfig> DiscoverConfigAsync(CancellationToken ct = default) =>
-        DiscoverConfigAsync(config.ApiUrl, ct);
-
-    private async Task<AuthConfig> DiscoverConfigAsync(string apiUrl, CancellationToken ct)
+    /// <summary>Asks the server for its auth config (retrying a 429 within the bound), whatever is cached.</summary>
+    private async Task<AuthConfig> FetchConfigAsync(string apiUrl, WaitAllowance allowance, CancellationToken ct)
     {
-        var url = $"{apiUrl}/api/v1/auth/config";
-        var response = await http.GetFromJsonAsync<AuthConfigResponse>(url, JsonOptions, ct)
-            ?? throw new InvalidOperationException("Could not fetch auth config from server.");
+        using var response = await SendWithRetryAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, $"{apiUrl}/api/v1/auth/config"),
+            ThrottledRequest.SignInConfiguration, retryServiceUnavailable: true, allowance, ct);
+        response.EnsureSuccessStatusCode();
 
-        return new AuthConfig(response.KeycloakUrl, response.Realm, response.CliClientId);
+        var body = await response.Content.ReadFromJsonAsync<AuthConfigResponse>(JsonOptions, ct)
+            ?? throw new InvalidOperationException("Could not fetch auth config from server.");
+        return AuthConfig.FromServer(body.KeycloakUrl, body.Realm, body.CliClientId, body.Issuer);
+    }
+
+    /// <summary>The config to use for <paramref name="apiUrl"/>: the cache's, for exactly that origin, else a fetch that is cached.</summary>
+    private async Task<(AuthConfig Config, bool FromCache)> GetConfigAsync(string apiUrl, string? origin, WaitAllowance allowance, CancellationToken ct)
+    {
+        if (origin is not null && configCache.Get(origin) is { } cached)
+            return (cached, true);
+        return (await FetchAndCacheAsync(apiUrl, origin, allowance, ct), false);
+    }
+
+    private async Task<AuthConfig> FetchAndCacheAsync(string apiUrl, string? origin, WaitAllowance allowance, CancellationToken ct)
+    {
+        var fetched = await FetchConfigAsync(apiUrl, allowance, ct);
+        if (origin is not null)
+            configCache.Put(origin, fetched);
+        return fetched;
+    }
+
+    // ── Bounded Retry-After ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Sends the request <paramref name="build"/> makes (rebuilt per attempt: a request and its content cannot be sent twice). Only a
+    /// throttle is retried: 429, and, where <paramref name="retryServiceUnavailable"/>, a 503 that carries <c>Retry-After</c>. Never any
+    /// other answer, a timeout or a connection error: a token request that got that far may have been processed, and presenting a
+    /// rotated refresh token again ends the session (#824). At most <see cref="MaxAttempts"/> attempts per request, and a wait is taken
+    /// only when it fits in what <paramref name="allowance"/> (the public call's share of <see cref="RetryBudget"/>) has left.
+    ///
+    /// <para>A 429 that cannot be waited out is a <see cref="SignInThrottledException"/> naming <paramref name="source"/> and the host.
+    /// A 503 that cannot is returned as it is, for the caller to treat as it always did.</para>
+    /// </summary>
+    private async Task<HttpResponseMessage> SendWithRetryAsync(
+        Func<HttpRequestMessage> build, ThrottledRequest source, bool retryServiceUnavailable, WaitAllowance allowance, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var request = build();
+            var host = request.RequestUri!.Host;
+            var response = await http.SendAsync(request, ct);
+
+            var status = (int)response.StatusCode;
+            var wait = ParseRetryAfter(response);
+            var throttled = status == 429;
+            if (!throttled && !(retryServiceUnavailable && status == 503 && wait is not null))
+                return response;
+
+            var fits = wait is { } w && attempt < MaxAttempts && w <= allowance.Left;
+            if (!fits)
+            {
+                if (!throttled)
+                    return response;
+                response.Dispose();
+                throw new SignInThrottledException(source, host, wait);
+            }
+
+            response.Dispose();
+            await delay(wait!.Value, ct);
+            allowance.Left -= wait.Value;
+        }
+    }
+
+    /// <summary>What the server's <c>Retry-After</c> (delta-seconds or an HTTP date) asks us to wait; null when it sent none we can use.</summary>
+    private static TimeSpan? ParseRetryAfter(HttpResponseMessage response)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        if (retryAfter?.Delta is { } delta)
+            return delta < TimeSpan.Zero ? TimeSpan.Zero : delta;
+        if (retryAfter?.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
+        }
+        return null;
     }
 
     // ── OAuth2 PKCE browser flow ─────────────────────────────────────────────
@@ -35,7 +146,9 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         // Advisory clients-1 — the tokens belong to the server they are obtained from; recorded so they
         // are never presented anywhere else.
         var apiUrl = config.ApiUrl;
-        var authConfig = await DiscoverConfigAsync(apiUrl, ct);
+        // A login always asks the server (the cache is for refreshes) and leaves the answer for the next refresh.
+        var allowance = new WaitAllowance();
+        var authConfig = await FetchAndCacheAsync(apiUrl, ConfigService.OriginOf(apiUrl), allowance, ct);
         var pkce = OAuth2PkceFlow.GenerateChallenge();
         var (listener, callbackUrl, _) = OAuth2PkceFlow.StartCallbackListener();
 
@@ -44,7 +157,7 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         OAuth2PkceFlow.OpenBrowser(authUrl);
 
         var code = await OAuth2PkceFlow.WaitForCallbackAsync(listener, ct);
-        var tokens = await ExchangeCodeAsync(authConfig, code, pkce.CodeVerifier, callbackUrl, ct)
+        var tokens = await ExchangeCodeAsync(authConfig, code, pkce.CodeVerifier, callbackUrl, allowance, ct)
             with { Origin = ConfigService.OriginOf(apiUrl) };
 
         credentials.SaveTokens(tokens);
@@ -93,16 +206,60 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         // default here and from now on.
         var apiUrl = config.ApiUrlForStoredCredential(existing.Origin);
         var origin = existing.Origin ?? ConfigService.OriginOf(apiUrl);
-        var authConfig = await DiscoverConfigAsync(apiUrl, ct);
+        var cacheKey = ConfigService.OriginOf(apiUrl);
+        var allowance = new WaitAllowance(); // one budget for the config read, the token POST and the refetch
+        var (authConfig, fromCache) = await GetConfigAsync(apiUrl, cacheKey, allowance, ct);
+        EnsureSameIssuer(existing, authConfig, cacheKey);
 
-        var body = new FormUrlEncodedContent(new Dictionary<string, string>
+        try
         {
-            ["grant_type"] = "refresh_token",
-            ["client_id"] = authConfig.CliClientId,
-            ["refresh_token"] = existing.RefreshToken
-        });
+            return await PresentRefreshTokenAsync(existing, authConfig, origin, allowance, ct);
+        }
+        catch (Exception first) when (first is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Security (#2265): after ANY failed refresh the cached config is dropped, and fetched once more when it was the cache's, so
+            // the next refresh uses what the server says now. The refresh token is NOT presented a second time: the issuer check pins
+            // the realm and Keycloak binds a refresh token to the client it was issued to, so another config cannot make a second
+            // presentation succeed, and a rotated token presented twice ends the session (#824).
+            if (cacheKey is not null)
+                configCache.Remove(cacheKey);
+            if (fromCache)
+                await RefetchAfterFailedRefreshAsync(existing, apiUrl, cacheKey, allowance, ct);
+            throw;
+        }
+    }
 
-        var response = await http.PostAsync(authConfig.GetTokenEndpoint(), body, ct);
+    /// <summary>
+    /// The "fetch it once more" of a failed refresh on a cached config. A server that now names another issuer still ends in a new login
+    /// (<see cref="EnsureSameIssuer"/>); a fetch that fails is ignored, because the refresh's own failure is the news.
+    /// </summary>
+    private async Task RefetchAfterFailedRefreshAsync(StoredTokens existing, string apiUrl, string? cacheKey, WaitAllowance allowance, CancellationToken ct)
+    {
+        AuthConfig fresh;
+        try
+        {
+            fresh = await FetchAndCacheAsync(apiUrl, cacheKey, allowance, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return;
+        }
+        EnsureSameIssuer(existing, fresh, cacheKey);
+    }
+
+    private async Task<StoredTokens> PresentRefreshTokenAsync(StoredTokens existing, AuthConfig authConfig, string? origin, WaitAllowance allowance, CancellationToken ct)
+    {
+        using var response = await SendWithRetryAsync(
+            () => new HttpRequestMessage(HttpMethod.Post, authConfig.GetTokenEndpoint())
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["client_id"] = authConfig.CliClientId,
+                    ["refresh_token"] = existing.RefreshToken
+                })
+            },
+            ThrottledRequest.TokenEndpoint, retryServiceUnavailable: false, allowance, ct);
 
         // #2002 — the server's refusal of the refresh token, classified EXACTLY (the body is read for its `error` field only and
         // never shown). Keycloak answers an ended session (idle, maximum lifespan, revoked) 400 invalid_grant, and a client it
@@ -110,10 +267,7 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         // nothing about the session. 408, 429 and 5xx are an outage or a throttle: they fall through to EnsureSuccessStatusCode.
         var refusal = await ClassifyRefusalAsync(response, authConfig.GetTokenEndpoint(), ct);
         if (refusal is not null)
-        {
-            response.Dispose();
             throw refusal;
-        }
 
         response.EnsureSuccessStatusCode();
 
@@ -123,6 +277,29 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         var tokens = ToStoredTokens(tokenResponse) with { Origin = origin };
         credentials.SaveTokens(tokens);
         return tokens;
+    }
+
+    /// <summary>
+    /// Security (#2265): "If the cached issuer differs from the issuer of the stored login, ask for a new login instead of sending the
+    /// refresh token anywhere." Called before ANY request that carries the refresh token. The stored login's issuer is the <c>iss</c> of its
+    /// access token; it must equal (one trailing slash trimmed) the issuer the config names, which must be the realm URL the token
+    /// endpoint hangs from, so the place the token goes to is the place the login came from. A missing or unreadable <c>iss</c> is a
+    /// mismatch (fail closed); a server that sends no <c>issuer</c> counts as naming the realm URL. On a mismatch the cache entry is dropped.
+    /// </summary>
+    private void EnsureSameIssuer(StoredTokens existing, AuthConfig authConfig, string? cacheKey)
+    {
+        var iss = GetClaim(DecodeJwtPayload(existing.AccessToken), "iss");
+        var realmUrl = authConfig.RealmUrl;
+        var same = !string.IsNullOrEmpty(iss)
+            && string.Equals(iss.EndsWith('/') ? iss[..^1] : iss, realmUrl, StringComparison.Ordinal)
+            && string.Equals(authConfig.Issuer ?? realmUrl, realmUrl, StringComparison.Ordinal);
+        if (same)
+            return;
+
+        if (cacheKey is not null)
+            configCache.Remove(cacheKey);
+        var host = Uri.TryCreate(authConfig.KeycloakUrl, UriKind.Absolute, out var uri) ? uri.Host : "unknown";
+        throw SessionExpiredException.IssuerChanged(host);
     }
 
     /// <summary>
@@ -172,12 +349,13 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
     // ── Logout ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Signs out locally: removes the stored login and API key. Never touches the network (see <see cref="RevokeSessionAsync"/>).
+    /// Signs out locally: removes the stored login, API key and cached auth config. Never touches the network (see <see cref="RevokeSessionAsync"/>).
     /// </summary>
     public void Logout()
     {
         credentials.ClearTokens();
         credentials.ClearApiKey();
+        configCache.Clear();
     }
 
     /// <summary>
@@ -185,7 +363,7 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
     /// which removes the offline session it belongs to, so a copied <c>~/.bella</c> stops working at once instead of living out its
     /// 7 idle / 30 total days. The token goes only to the server the login was obtained from
     /// (<see cref="ConfigService.ApiUrlForStoredCredential"/>), like a refresh. Best effort by design: returns false when there was
-    /// nothing to revoke or the server could not be reached or refused, so the caller can say so, and still removes the local login.
+    /// nothing to revoke, the server could not be reached or refused, or it no longer names the sign-in server the login came from (nothing is sent then), so the caller can say so, and still removes the local login.
     /// Nothing about the token, the endpoint's body or the exception is kept or shown.
     /// </summary>
     public virtual async Task<bool> RevokeSessionAsync(CancellationToken ct = default)
@@ -197,7 +375,8 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
         try
         {
             var apiUrl = config.ApiUrlForStoredCredential(existing.Origin);
-            var authConfig = await DiscoverConfigAsync(apiUrl, ct);
+            var (authConfig, _) = await GetConfigAsync(apiUrl, ConfigService.OriginOf(apiUrl), new WaitAllowance(), ct);
+            EnsureSameIssuer(existing, authConfig, ConfigService.OriginOf(apiUrl)); // the revoke request carries the refresh token too
             using var body = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["client_id"] = authConfig.CliClientId,
@@ -255,18 +434,21 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
     }
 
     private async Task<StoredTokens> ExchangeCodeAsync(
-        AuthConfig authConfig, string code, string codeVerifier, string callbackUrl, CancellationToken ct)
+        AuthConfig authConfig, string code, string codeVerifier, string callbackUrl, WaitAllowance allowance, CancellationToken ct)
     {
-        var body = new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["grant_type"] = "authorization_code",
-            ["client_id"] = authConfig.CliClientId,
-            ["code"] = code,
-            ["redirect_uri"] = callbackUrl,
-            ["code_verifier"] = codeVerifier
-        });
-
-        var response = await http.PostAsync(authConfig.GetTokenEndpoint(), body, ct);
+        using var response = await SendWithRetryAsync(
+            () => new HttpRequestMessage(HttpMethod.Post, authConfig.GetTokenEndpoint())
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "authorization_code",
+                    ["client_id"] = authConfig.CliClientId,
+                    ["code"] = code,
+                    ["redirect_uri"] = callbackUrl,
+                    ["code_verifier"] = codeVerifier
+                })
+            },
+            ThrottledRequest.TokenEndpoint, retryServiceUnavailable: false, allowance, ct);
         response.EnsureSuccessStatusCode();
 
         var tokenResponse = await response.Content.ReadFromJsonAsync<TokenResponse>(JsonOptions, ct)
@@ -321,7 +503,8 @@ public class AuthService(ConfigService config, CredentialStore credentials, Http
     private record AuthConfigResponse(
         [property: JsonPropertyName("keycloakUrl")] string KeycloakUrl,
         [property: JsonPropertyName("realm")] string Realm,
-        [property: JsonPropertyName("cliClientId")] string CliClientId
+        [property: JsonPropertyName("cliClientId")] string CliClientId,
+        [property: JsonPropertyName("issuer")] string? Issuer = null
     );
 
     private record TokenResponse(

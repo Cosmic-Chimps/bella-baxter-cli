@@ -270,13 +270,15 @@ public class ImportCertsCommand(
             else
             {
                 var all = await client.Api.V1.Providers.GetAsync(cancellationToken: ct);
-                var match = all?.FirstOrDefault(p =>
-                    string.Equals(p.Slug, slugOrId, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(p.Name, slugOrId, StringComparison.OrdinalIgnoreCase)
-                );
-                if (match?.Id is string idText && Guid.TryParse(idText, out var resolvedId))
+                switch (ProviderIdentifierResolver.Resolve(all, slugOrId))
                 {
-                    found = await client.Api.V1.Providers[resolvedId].GetAsync(cancellationToken: ct);
+                    case ProviderLookup.Found { Provider.Id: string idText }
+                        when Guid.TryParse(idText, out var resolvedId):
+                        found = await client.Api.V1.Providers[resolvedId].GetAsync(cancellationToken: ct);
+                        break;
+                    case ProviderLookup.Ambiguous many:
+                        output.WriteError(many.Message);
+                        return null;
                 }
             }
         }

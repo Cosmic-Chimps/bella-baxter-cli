@@ -110,11 +110,14 @@ public class AddProviderToEnvironmentCommand(
                 );
             }
 
-            var resolved = allProviders.FirstOrDefault(p =>
-                string.Equals(p.Slug, providerSlug, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(p.Name, providerSlug, StringComparison.OrdinalIgnoreCase)
-            );
+            var lookup = ProviderIdentifierResolver.Resolve(allProviders, providerSlug);
+            if (lookup is ProviderLookup.Ambiguous many)
+            {
+                output.WriteError(many.Message);
+                return 1;
+            }
 
+            var resolved = (lookup as ProviderLookup.Found)?.Provider;
             if (resolved is null)
             {
                 output.WriteError($"Provider '{providerSlug}' not found.");

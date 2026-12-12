@@ -34,6 +34,7 @@ public class GetProviderCommand(BellaClientProvider provider, IOutputWriter outp
         try
         {
             ProviderResponse? prov = null;
+            string? ambiguous = null;
             await output.StatusAsync(
 "Loading provider...",
 async () =>
@@ -47,14 +48,25 @@ async () =>
                 {
                     // Slug or name — resolve via list
                     var all = await client.Api.V1.Providers.GetAsync(cancellationToken: ct);
-                    prov = all?.FirstOrDefault(p =>
-                        string.Equals(p.Slug, settings.Identifier, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(p.Name, settings.Identifier, StringComparison.OrdinalIgnoreCase));
-                    // Fetch full detail via GUID once resolved
-                    if (prov?.Id is string idStr && Guid.TryParse(idStr, out var resolvedId))
-                        prov = await client.Api.V1.Providers[resolvedId].GetAsync(cancellationToken: ct);
+                    switch (ProviderIdentifierResolver.Resolve(all, settings.Identifier))
+                    {
+                        case ProviderLookup.Found found:
+                            // Fetch full detail via GUID once resolved
+                            if (found.Provider.Id is string idStr && Guid.TryParse(idStr, out var resolvedId))
+                                prov = await client.Api.V1.Providers[resolvedId].GetAsync(cancellationToken: ct);
+                            break;
+                        case ProviderLookup.Ambiguous many:
+                            ambiguous = many.Message;
+                            break;
+                    }
                 }
             });
+
+            if (ambiguous is not null)
+            {
+                output.WriteError(ambiguous);
+                return 1;
+            }
 
             if (prov is null)
             {

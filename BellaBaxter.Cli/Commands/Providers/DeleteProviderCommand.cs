@@ -59,10 +59,14 @@ public class DeleteProviderCommand(BellaClientProvider provider, IOutputWriter o
             {
                 // Resolve slug or name → GUID via list
                 var all = await client.Api.V1.Providers.GetAsync(cancellationToken: ct);
-                var match = all?.FirstOrDefault(p =>
-                    string.Equals(p.Slug, settings.Id, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(p.Name, settings.Id, StringComparison.OrdinalIgnoreCase));
-                if (match?.Id is not string matchIdStr || !Guid.TryParse(matchIdStr, out var resolvedId))
+                var lookup = ProviderIdentifierResolver.Resolve(all, settings.Id);
+                if (lookup is ProviderLookup.Ambiguous many)
+                {
+                    output.WriteError(many.Message);
+                    return 1;
+                }
+                if (lookup is not ProviderLookup.Found { Provider.Id: string matchIdStr }
+                    || !Guid.TryParse(matchIdStr, out var resolvedId))
                 {
                     output.WriteError($"Provider '{settings.Id}' not found.");
                     return 1;

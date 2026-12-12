@@ -16,6 +16,12 @@ public enum SessionEndKind
     /// <c>invalid_grant</c>, a 404, a 418 ...). It says nothing about the session, so it is never called an expiry.
     /// </summary>
     ServerRefused,
+
+    /// <summary>
+    /// The server now names a different sign-in server than the one the stored login came from (#2265, Security). The refresh token is
+    /// not sent anywhere; a new login is the only way on.
+    /// </summary>
+    IssuerChanged,
 }
 
 /// <summary>
@@ -56,6 +62,7 @@ public sealed class SessionExpiredException : InvalidOperationException
     {
         SessionEndKind.Expired => "session_expired",
         SessionEndKind.ClientRejected => "session_client_rejected",
+        SessionEndKind.IssuerChanged => "session_issuer_changed",
         _ => "session_refresh_refused",
     };
 
@@ -70,6 +77,16 @@ public sealed class SessionExpiredException : InvalidOperationException
     /// <summary>Any other 4xx from the token endpoint: not an expiry.</summary>
     public static SessionExpiredException ServerRefused(int status, string host, Exception? inner = null) =>
         new(ServerRefusedSentence(status, host), SessionEndKind.ServerRefused, status, host, inner);
+
+    /// <summary>
+    /// The API's auth config no longer names the sign-in server the stored login came from (#2265): nothing is sent. Only the host of the
+    /// server the config names now is in the message.
+    /// </summary>
+    public static SessionExpiredException IssuerChanged(string host) =>
+        new(IssuerChangedSentence(host), SessionEndKind.IssuerChanged, null, host, null);
+
+    public static string IssuerChangedSentence(string host) =>
+        $"This server now names a different sign-in server ({host}) than the one you logged in with. Run `bella login`.";
 
     public static string ClientRejectedSentence(string host) =>
         $"The sign-in server rejected this CLI's client (HTTP 401 from {host}). Run `bella login`; if it repeats, report it.";
@@ -100,6 +117,10 @@ public sealed class SessionExpiredException : InvalidOperationException
         @"The sign-in server refused the refresh \(HTTP \d{3} from [^\s)]+\)\. Try again; if it repeats, run `bella login` and report it\.",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
+    private static readonly Regex IssuerChangedPattern = new(
+        @"This server now names a different sign-in server \([^\s)]+\) than the one you logged in with\. Run `bella login`\.",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     /// <summary>
     /// A line a command built around a refused refresh ("Failed to list projects: Your session expired. …") is reduced to the
     /// sentence alone; any other message comes back unchanged. The prefix names a command's own step, which adds nothing for a
@@ -112,6 +133,8 @@ public sealed class SessionExpiredException : InvalidOperationException
         var match = ClientRejectedPattern.Match(message);
         if (!match.Success)
             match = ServerRefusedPattern.Match(message);
+        if (!match.Success)
+            match = IssuerChangedPattern.Match(message);
         return match.Success ? match.Value : message;
     }
 }

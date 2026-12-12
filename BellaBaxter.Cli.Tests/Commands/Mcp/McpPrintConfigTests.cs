@@ -5,7 +5,7 @@ using BellaCli.Services;
 namespace BellaBaxter.Cli.Tests.Commands.Mcp;
 
 /// <summary>
-/// spec 035 US7 — <c>bella mcp --print-config</c> gains the connector sign-in block: the plane's connector
+/// spec 119 US7 — <c>bella mcp --print-config</c> gains the connector sign-in block: the plane's connector
 /// address derived from the configured API origin, the client id, and the fact that no secret is needed.
 /// The proxy blocks (Claude Desktop / VS Code) are printed by the same method and are unchanged.
 /// </summary>

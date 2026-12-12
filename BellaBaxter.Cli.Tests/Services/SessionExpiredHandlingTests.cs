@@ -1,4 +1,5 @@
 using System.Net;
+using BellaBaxter.Cli.Tests.Helpers;
 using System.Text;
 using BellaCli.Infrastructure;
 using BellaCli.Services;
@@ -64,11 +65,13 @@ public class SessionExpiredHandlingTests : IDisposable
             new(code) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
     }
 
-    private static AuthService Auth(HttpStatusCode status, string body) =>
-        new(new ConfigService(new BellaConfig("https://api.example.test")), credentials: null!, new HttpClient(new Keycloak(status, body)));
+    // The auth-config cache lives in the test's own directory: a test never writes into the real ~/.config/bella-cli.
+    private AuthService Auth(HttpStatusCode status, string body) =>
+        new(new ConfigService(new BellaConfig("https://api.example.test")), credentials: null!, new HttpClient(new Keycloak(status, body)),
+            new AuthConfigCache(_dir, TimeProvider.System));
 
     private static StoredTokens Lapsed() =>
-        new("access", "refresh", DateTimeOffset.UtcNow.AddHours(-2), Origin: "https://api.example.test");
+        new(AccessTokens.WithIssuer(AccessTokens.BellaRealmIssuer), "refresh", DateTimeOffset.UtcNow.AddHours(-2), Origin: "https://api.example.test");
 
     private const string Sentinel = "SENTINEL-body-text-never-shown";
     private const string Host = "auth.example.test"; // the token endpoint the fake serves (its host is all a message may name)
@@ -158,11 +161,11 @@ public class SessionExpiredHandlingTests : IDisposable
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
-    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.TooManyRequests)] // no Retry-After: reported as a throttle (SignInThrottledException), never an expiry
     [InlineData(HttpStatusCode.RequestTimeout)]
     public async Task An_outage_or_a_throttle_says_nothing_about_the_session_and_is_not_called_one(HttpStatusCode status)
     {
-        await Assert.ThrowsAsync<HttpRequestException>(() =>
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() =>
             Auth(status, "try later").ExchangeRefreshTokenAsync(Lapsed(), Ct));
     }
 

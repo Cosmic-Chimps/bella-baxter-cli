@@ -47,6 +47,9 @@ public class CredentialStore
     private static readonly string ConfigDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "bella-cli");
 
+    /// <summary>The credential directory (<c>~/.config/bella-cli</c>), where the auth-config cache lives beside <c>tokens.json</c>.</summary>
+    internal static string StateDirectory => ConfigDir;
+
     private static readonly string KeysDir = Path.Combine(ConfigDir, "keys");
     private static readonly string TokensFile = Path.Combine(ConfigDir, "tokens.json");
     private static readonly string ApiKeyFile = Path.Combine(ConfigDir, "apikey.json");
@@ -81,7 +84,7 @@ public class CredentialStore
 
     // ── OAuth2 tokens ────────────────────────────────────────────────────────
 
-    public void SaveTokens(StoredTokens tokens)
+    public virtual void SaveTokens(StoredTokens tokens)
     {
         var json = JsonSerializer.Serialize(tokens, JsonOptions);
         var encrypted = _protector.Protect(json);
@@ -130,7 +133,7 @@ public class CredentialStore
         }
     }
 
-    public void ClearTokens()
+    public virtual void ClearTokens()
     {
         if (File.Exists(TokensFile))
             File.Delete(TokensFile);
@@ -191,7 +194,7 @@ public class CredentialStore
             .Select(o => o!)
             .ToList();
 
-    public void ClearApiKey()
+    public virtual void ClearApiKey()
     {
         if (File.Exists(ApiKeyFile))
             File.Delete(ApiKeyFile);
